@@ -13,7 +13,7 @@
 
 **Resultado del proyecto en una línea:** el modelo final es una **regresión Ridge** (`alpha` = 30) entrenada sobre `log1p(SalePrice)`, con R² 0,959, RMSE US$ 18.198, MAE US$ 12.590 y MAPE 7,15 % en 586 viviendas no vistas durante el entrenamiento.
 
-> Este informe se centra en el aprendizaje **supervisado**. El informe técnico extenso (README de EV1 a EV3) y el notebook documentan además otras partes del proyecto.
+> Este informe se centra en el aprendizaje **supervisado** y se complementa con una segmentación **no supervisada** (K-Means, sección [4.5](#45-aprendizaje-no-supervisado-segmentación-del-mercado-con-k-means)). El informe técnico extenso (README de EV1 a EV3) y el notebook documentan además otras partes del proyecto.
 
 ---
 
@@ -30,7 +30,7 @@ El trabajo sigue **CRISP-DM** (*Cross-Industry Standard Process for Data Mining*
 | 1. Comprensión del negocio | Problema de tasación, objetivos, métricas y umbrales | [1](#1-comprensión-del-negocio) |
 | 2. Comprensión de los datos | Fuente, EDA, calidad de los datos | [2](#2-comprensión-de-los-datos) |
 | 3. Preparación de los datos | Limpieza, transformación, pipeline | [3](#3-preparación-de-los-datos) |
-| 4. Modelado | Modelos supervisados, hiperparámetros, ensambles | [4](#4-modelado) |
+| 4. Modelado | Modelos supervisados, hiperparámetros, ensambles y segmentación con K-Means | [4](#4-modelado) |
 | 5. Evaluación | Métricas, generalización, selección, sesgos y ética | [5](#5-evaluación) |
 | 6. Despliegue | Pipeline guardado y recomendaciones de uso | [Conclusiones](#conclusiones-y-recomendaciones-para-el-negocio) |
 
@@ -70,9 +70,9 @@ Hoy la tasación depende en gran medida del criterio de un agente o tasador, lo 
 
 El modelo se considera viable si predice el precio con un error lo bastante bajo y consistente como para servir de **referencia confiable a un tasador**, y si ese error no varía de forma desproporcionada entre segmentos (por ejemplo, entre barrios).
 
-#### Métricas utilizadas y sus umbrales
+#### Métricas utilizadas (KPIs) y sus umbrales
 
-Todas las métricas se calculan **en dólares** (las predicciones del logaritmo se devuelven a su escala original con `expm1`) y **solo sobre el conjunto de prueba**.
+Estas métricas son los **KPIs** que definen si el modelo resuelve el problema de negocio. Todas las métricas se calculan **en dólares** (las predicciones del logaritmo se devuelven a su escala original con `expm1`) y **solo sobre el conjunto de prueba**.
 
 | Métrica | Qué mide | Por qué se usa | Umbral de aceptación |
 |---|---|---|---|
@@ -96,6 +96,7 @@ Se descartan métricas de clasificación (accuracy, F1, AUC) por no aplicar a re
 - **Variable objetivo:** `SalePrice` (mediana US$ 160.000; rango US$ 12.789 a US$ 755.000).
 - **Predictoras:** 79 variables (36 numéricas y 43 categóricas), más los identificadores `Order` y `PID`.
 - **Herramientas:** Python 3, pandas, numpy, matplotlib, seaborn, scikit-learn, scipy y Jupyter Notebook; control de versiones con Git/GitHub.
+- **Herramientas colaborativas:** *GitHub* como repositorio compartido del equipo (historial de cambios, trabajo en paralelo y revisión del trabajo de los demás integrantes) y *Google Colab* para ejecutar el notebook en la nube, con las librerías ya instaladas y sin depender de la configuración de cada computador.
 
 ### 2.2 Análisis exploratorio de los datos (EDA)
 
@@ -172,6 +173,8 @@ El pipeline se ajusta **solo con el conjunto de entrenamiento** y se reajusta en
 | Nominal de baja dimensionalidad (3-10 niveles) | 19 | 117 |
 | Nominal de alta dimensionalidad (> 10 niveles) | 4 | 61 |
 | **Total** | **79** | **314** |
+
+**Nota sobre `MS SubClass`.** Conceptualmente es una variable nominal (un código del tipo de vivienda), y por eso la tabla la cuenta entre las nominales de alta dimensionalidad. Sin embargo, en el pipeline que usan los modelos las columnas se separan por tipo de dato y `MS SubClass`, guardada como entero, entra como **numérica escalada**. Por eso el pipeline tiene 36 numéricas y 278 dummies, y no 35 y 279. Codificarla con One-Hot queda como mejora futura.
 
 **Alternativas evaluadas.** Se probó un preprocesamiento alternativo (`log1p` en continuas asimétricas, codificación ordinal y agrupación de niveles raros; 216 columnas), que mejora ≈ 3 % el error de validación cruzada (0,1229 → 0,1192). Se mantuvo el original para que los modelos reciban exactamente las mismas variables y las diferencias se deban al algoritmo. También se evaluó **PCA**: no mejoró el error y hace perder la interpretabilidad de las variables originales, una prioridad del negocio, así que no se usa.
 
@@ -264,6 +267,42 @@ Cada modelo es un `Pipeline` (preprocesador + modelo), con `random_state` = 42 e
 | **Voting** | Ridge + Gradient Boosting | Promedio con pesos de las predicciones de modelos distintos | Errores no compartidos |
 
 **Selección de los pesos del Voting.** Con pesos iguales (1-1-1) el Voting no mejoró el RMSE de prueba frente a Ridge. Se buscaron entonces pesos enteros entre 0 y 3 con **predicciones fuera de pliegue** (cada vivienda se predice con un modelo que no la vio), calculadas solo con el entrenamiento; el conjunto de prueba se usó una única vez para reportar. El resultado fue **Ridge 1, Random Forest 0, Gradient Boosting 1**: Random Forest quedó con peso cero porque es el modelo más débil y repite lo que ya aporta Gradient Boosting.
+
+### 4.5 Aprendizaje no supervisado: segmentación del mercado con K-Means
+
+Además de los modelos supervisados se aplicó **K-Means**, un algoritmo que agrupa las viviendas por parecido **sin usar el precio**. Su objetivo es entender cómo se organiza el mercado y servir de auditoría del modelo supervisado: si los grupos, formados solo con características físicas, resultan tener precios distintos, esas características realmente ordenan el mercado.
+
+**Configuración.** Se usaron 9 variables estandarizadas (`Overall Qual`, `Gr Liv Area`, `Garage Cars`, `Garage Area`, `Total Bsmt SF`, `1st Flr SF`, `Year Built`, `Full Bath` y `Year Remod/Add`), con `n_clusters` = 3, `n_init` = 20 y `random_state` = 42. No se incluyó `SalePrice`, para poder validar después los segmentos con el precio, ni `Garage Yr Blt`, porque su valor 0 para "sin garage" no es un año real y distorsionaría las distancias. Se usan pocas variables porque K-Means trabaja con distancias: cada variable adicional agrega ruido y las muy correlacionadas pesan doble.
+
+**Elección de k.** Se probaron valores de k entre 2 y 8:
+
+| k | 2 | 3 | 4 | 5 | 6 | 7 | 8 |
+|---|---|---|---|---|---|---|---|
+| Silueta | 0,327 | 0,250 | 0,222 | 0,214 | 0,220 | 0,218 | 0,228 |
+
+La silueta es máxima en k = 2, pero esa partición solo separa dos grandes bloques ("caro" y "barato"). Se eligió **k = 3** por criterio de negocio, porque da una escala interpretable (económica, intermedia y premium); no se afirma que 3 sea óptimo matemáticamente. La silueta moderada indica que los tipos de vivienda forman más un continuo que grupos aislados.
+
+**Segmentos encontrados.**
+
+| Segmento | Viviendas | Precio mediano (US$) | Perfil | Barrios más frecuentes |
+|---|---|---|---|---|
+| **Premium** | 516 (18 %) | 287.000 | Calidad ≈ 7,9 · ≈ 2.064 pies² habitables · garage para ≈ 2,7 autos · construcción ≈ 1996 | `NridgHt` (25 %), `Somerst` (13 %), `CollgCr` (12 %) |
+| **Intermedio** | 1.077 (37 %) | 185.000 | Calidad ≈ 6,5 · ≈ 1.579 pies² · garage para 2 autos · construcción ≈ 1987 | `CollgCr` (15 %), `Gilbert` (14 %), `Somerst` (10 %) |
+| **Económico** | 1.334 (46 %) | 128.000 | Calidad ≈ 5,1 · ≈ 1.209 pies² · garage más pequeño · construcción ≈ 1948 | `NAmes` (26 %), `OldTown` (16 %), `Edwards` (11 %) |
+
+**Qué aporta al negocio.** Los tres segmentos se formaron sin conocer el precio y aun así quedan con precios medianos claramente distintos: tamaño, calidad y antigüedad separan el mercado. Además, el error del modelo supervisado se midió dentro de cada segmento (viviendas de prueba, corrida de la Evaluación 2):
+
+| Segmento | Viviendas en prueba | MAE (US$) | MAPE (%) |
+|---|---|---|---|
+| Premium | 107 | 22.303 | 6,6 |
+| Intermedio | 205 | 12.272 | 6,7 |
+| Económico | 274 | 9.002 | 7,7 |
+
+El error en dólares crece con el nivel de precio, pero el error relativo es parejo (6,6 % a 7,7 %, todos bajo el umbral de 12 %). **Límite:** los grupos se solapan (silueta ≈ 0,25), así que una vivienda cercana a la frontera entre dos segmentos puede pertenecer a cualquiera de ellos.
+
+![Codo y silueta de K-Means](images/kmeans_codo_silueta.png)
+
+![Segmentos de K-Means](images/kmeans_segmentos.png)
 
 ---
 
@@ -419,6 +458,7 @@ El error **absoluto** crece con el precio, pero el **relativo** es mayor en las 
 3. **Combinar modelos solo ayuda si sus errores difieren:** el Voting con pesos iguales no superó a Ridge, y el mejor ensamble dejó fuera a Random Forest.
 4. **Optimizar hiperparámetros frente a los valores por defecto mejora el modelo** (−12,7 % de RMSE en Gradient Boosting); **ampliar la búsqueda más allá de EV2 no lo mejoró.**
 5. **Se eligió Ridge** porque una mejora de ≈ 6 % que depende de un solo pliegue no justifica reemplazar un modelo simple, estable y explicable por dos modelos más complejos.
+6. **K-Means segmenta el mercado en tres grupos con sentido de negocio** (económico, intermedio y premium), formados sin usar el precio, y permite comprobar que el modelo supervisado se comporta de forma pareja en términos relativos en los tres.
 
 ### Recomendaciones para el negocio
 
